@@ -989,6 +989,9 @@ async function handleFill() {
       body_html: selectedArticle.body_html,
       hero_description: selectedArticle.hero_description || '',
       clipboard_prepared: false,
+      // Only "Refill with latest" replaces an already-open editor; a new
+      // fill always opens a fresh editor tab.
+      reuse_editor: selectedArticle.status === 'published',
       clipboard_token: clipboardToken,
       platform: backendPlatform,
       // Needed by the background to arm the share-dialog auto-fill.

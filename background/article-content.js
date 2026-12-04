@@ -103,6 +103,7 @@ function normalizeArticle(item) {
     status: item.status || 'draft',
     platform,
     publish_channel: item.publish_channel || null,
+    website_id: item.website_id || item.website?.id || null,
     scheduled_date: scheduledDate,
     excerpt: typeof version.excerpt === 'string' ? version.excerpt : '',
     hero_description: heroDescription,

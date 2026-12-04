@@ -167,7 +167,9 @@ function cpSubstackPageFill(titleText, subtitleText, bodyHtml, bodyText, expecte
       observer.observe(document.documentElement, { childList: true, subtree: true });
       document.addEventListener('click', onClick, true);
       setTimeout(() => fillTags(), 500);
-      stopTimer = setTimeout(finish, 90000);
+      // Users review the draft before clicking Continue; a short window made
+      // the tag fill silently expire. Keep watching for the editing session.
+      stopTimer = setTimeout(finish, 2 * 60 * 60 * 1000);
     };
 
     const setToast = (msg, kind) => {

@@ -43,7 +43,9 @@ function publishedLinkedInUrl(url) {
 function publishedMediumUrl(url) {
   if (typeof url !== 'string') return null;
   if (url.includes('/new-story') || url.includes('/edit') || url.includes('/settings')) return null;
-  const match = url.match(/^https:\/\/medium\.com\/(@[^/]+|[^/]+)\/[a-z0-9][\w-]+-[0-9a-f]{8,}/i);
+  const match = url.match(/^https:\/\/medium\.com\/(@[^/]+|[^/]+)\/[a-z0-9][\w-]+-[0-9a-f]{8,}/i)
+    // Accounts with a Medium subdomain land on https://<user>.medium.com/<slug-id>.
+    || url.match(/^https:\/\/[a-z0-9-]+\.medium\.com\/[a-z0-9][\w-]+-[0-9a-f]{8,}/i);
   return match ? match[0] : null;
 }
 
@@ -64,9 +66,68 @@ function publishedSubstackUrl(url) {
 // the popup remains the fallback when auto-capture cannot fire (popup-only flows,
 // edits of an existing article, or unexpected redirects).
 const publishWatch = new Map();
+// The MV3 service worker is stopped after ~30s idle, which empties the Map
+// while the user is still reviewing a Medium/Substack draft. Mirror watches to
+// session storage so publish capture survives worker restarts.
+const PUBLISH_WATCH_STORAGE_PREFIX = 'cp_publish_watch:';
+
+function publishWatchStorage() {
+  return chrome.storage?.session || null;
+}
+
+// Tabs whose publish URL is being (or was) recorded. Guards against the
+// url/status events and the page report racing into a double capture.
+const capturedPublishTabs = new Set();
+let storedPublishWatches = null;
+
+function loadStoredPublishWatches() {
+  if (storedPublishWatches) return storedPublishWatches;
+  const storage = publishWatchStorage();
+  storedPublishWatches = new Promise((resolve) => {
+    if (!storage) return resolve(new Map());
+    storage.get(null, (items) => {
+      const watches = new Map();
+      for (const [key, value] of Object.entries(items || {})) {
+        if (key.startsWith(PUBLISH_WATCH_STORAGE_PREFIX) && value) {
+          watches.set(Number(key.slice(PUBLISH_WATCH_STORAGE_PREFIX.length)), value);
+        }
+      }
+      resolve(watches);
+    });
+  });
+  return storedPublishWatches;
+}
 
 function watchTabForPublish(tabId, contentId, platform, initialUrl, shareText, editUrl) {
   if (!tabId || !contentId || !platform) return;
-  publishWatch.set(tabId, { contentId, platform, initialUrl: initialUrl || '', shareText: shareText || '', editUrl: editUrl || '' });
+  const watch = { contentId, platform, initialUrl: initialUrl || '', shareText: shareText || '', editUrl: editUrl || '' };
+  capturedPublishTabs.delete(tabId);
+  publishWatch.set(tabId, watch);
+  publishWatchStorage()?.set({ [`${PUBLISH_WATCH_STORAGE_PREFIX}${tabId}`]: watch });
   log('[ContentPulse][bg] watching tab', tabId, 'for publish of content', contentId);
+}
+
+// Restores watches once per worker start (one storage read), so ordinary tab
+// events in unrelated tabs stay synchronous Map misses afterwards.
+async function getPublishWatch(tabId) {
+  if (!tabId || capturedPublishTabs.has(tabId)) return null;
+  if (publishWatch.has(tabId)) return publishWatch.get(tabId);
+  const stored = (await loadStoredPublishWatches()).get(tabId) || null;
+  if (!stored || capturedPublishTabs.has(tabId)) return publishWatch.get(tabId) || null;
+  if (!publishWatch.has(tabId)) publishWatch.set(tabId, stored);
+  return publishWatch.get(tabId);
+}
+
+// Claims the watch for a single capture; later events for the tab get null.
+function claimPublishWatch(tabId) {
+  if (capturedPublishTabs.has(tabId)) return false;
+  capturedPublishTabs.add(tabId);
+  clearPublishWatch(tabId);
+  return true;
+}
+
+function clearPublishWatch(tabId) {
+  publishWatch.delete(tabId);
+  storedPublishWatches?.then((watches) => watches.delete(tabId));
+  publishWatchStorage()?.remove(`${PUBLISH_WATCH_STORAGE_PREFIX}${tabId}`);
 }

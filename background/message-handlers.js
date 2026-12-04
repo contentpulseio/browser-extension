@@ -79,6 +79,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       schedulePostActive(message.scheduledAt).then(sendResponse);
       return true;
 
+    case 'publishDetected':
+      capturePublishedFromPage(sender?.tab?.id, message.platform, message.remoteUrl)
+        .then(sendResponse)
+        .catch((error) => sendResponse({ ok: false, error: error?.message || 'The publish link could not be saved.' }));
+      return true;
+
     case 'recordPublication':
       recordPublication(message.contentId, message.platform, message.remoteUrl).then(sendResponse);
       return true;

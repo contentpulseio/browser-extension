@@ -43,7 +43,8 @@ function injectEditLink(tabId, editUrl) {
 }
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  const watch = publishWatch.get(tabId);
+  if (!changeInfo.url && changeInfo.status !== 'complete') return;
+  const watch = await getPublishWatch(tabId);
   if (!watch) return;
   if (changeInfo.status === 'complete') injectEditLink(tabId, watch.editUrl);
 
@@ -53,7 +54,23 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   // transition to a real permalink counts as published.
   if (!liveUrl || currentUrl === watch.initialUrl) return;
 
-  publishWatch.delete(tabId);
+  await capturePublishedUrl(tabId, watch, liveUrl);
+});
+
+// Substack keeps the editor URL after "Send to everyone now" and only shows a
+// share dialog, so its content script reports the live post URL read from
+// Substack's own draft API.
+async function capturePublishedFromPage(tabId, platform, remoteUrl) {
+  const watch = await getPublishWatch(tabId);
+  if (!watch) return { ok: false, error: 'This editor tab is not linked to a ContentPulse article.' };
+  if (normalizeExtensionPlatform(platform) !== watch.platform) return { ok: false, error: 'Platform does not match the linked article.' };
+  const liveUrl = publishedLinkedInUrl(remoteUrl) || publishedMediumUrl(remoteUrl) || publishedSubstackUrl(remoteUrl);
+  if (!liveUrl) return { ok: false, error: 'Not a published post URL.' };
+  return capturePublishedUrl(tabId, watch, liveUrl);
+}
+
+async function capturePublishedUrl(tabId, watch, liveUrl) {
+  if (!claimPublishWatch(tabId)) return { ok: false, error: 'Publish link is already being saved.' };
 
   // The publish navigation may replace the page (destroying the in-page
   // watcher armed at fill time), and LinkedIn opens/keeps its share dialog
@@ -76,10 +93,12 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   } else {
     warn('[ContentPulse][bg] auto-capture could not save publish URL', res.error);
   }
-});
+  return res;
+}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  publishWatch.delete(tabId);
+  clearPublishWatch(tabId);
+  capturedPublishTabs.delete(tabId);
   directFillTabs.delete(tabId);
   backgroundFillTabs.delete(tabId);
 });
@@ -115,7 +134,28 @@ async function autoFillFromContentId(contentId, tabId, requestedPlatform, debugE
   return { ok: true, contentId: article.id, title: article.title };
 }
 
+// The popup adds the website's connected LinkedIn author (name + URN) to the
+// article. Scheduled and cp deep-link fills start from the API article only,
+// so resolve the same values from the article's website before opening the
+// editor; otherwise LinkedIn opens without ?author=<company URN>.
+async function withWebsiteLinkedInAuthor(article) {
+  if (!article || (article.publish_as_urn && article.publish_as)) return article;
+  const websiteId = article.website_id || null;
+  if (!websiteId) return article;
+  const result = await getWebsites();
+  const website = result?.ok ? (result.websites || []).find((item) => String(item.id) === String(websiteId)) : null;
+  if (!website) return article;
+  return {
+    ...article,
+    publish_as: article.publish_as || website.linkedin_author || '',
+    publish_as_urn: article.publish_as_urn || website.linkedin_author_urn || '',
+  };
+}
+
 async function openAndFill(article, preferredTabId = null, debugEnabled = false) {
+  if (normalizeExtensionPlatform(article?.platform || article?.publish_channel || 'linkedin_pulse') === 'linkedin_pulse') {
+    article = await withWebsiteLinkedInAuthor(article);
+  }
   const title = article?.title || '';
   const bodyHtml = article?.body_html || article?.body || '';
   const contentId = article?.id || null;
@@ -142,7 +182,15 @@ async function openAndFill(article, preferredTabId = null, debugEnabled = false)
   // them once per fill and reuse the downloaded bytes for all platform flows.
   const tableImagesPromise = /<table\b/i.test(bodyHtml) ? fetchTableImages(contentId) : Promise.resolve([]);
 
+  // Only the cp deep link (the page asked to be filled) and "Refill with
+  // latest" replace an editor that is already open. "Fill in editor" and the
+  // scheduled automation always open a fresh editor tab.
+  const reuseOpenEditor = Boolean(preferredTabId) || article?.reuse_editor === true;
   const queryTargetTab = () => new Promise((resolve) => {
+    if (!reuseOpenEditor) {
+      resolve(null);
+      return;
+    }
     if (preferredTabId) {
       chrome.tabs.get(preferredTabId, (tab) => {
         if (chrome.runtime.lastError) {

@@ -186,7 +186,10 @@ async function runScheduledAutoFillAlarm(alarmName) {
   const timestamp = scheduledTimestamp(article);
   if (timestamp === null) return;
   await markAutoFillFired(`${article.id}:${timestamp}`);
-  log('[ContentPulse][bg] scheduled auto-fill ->', article.title, platform);
-  openAndFill({ ...article, platform });
+  // Fill the latest saved version, like the popup does.
+  const latest = await getArticle(contentId);
+  const fillArticle = latest?.ok && latest.article ? latest.article : article;
+  log('[ContentPulse][bg] scheduled auto-fill ->', fillArticle.title, platform);
+  openAndFill({ ...fillArticle, platform });
   await updateScheduledBadge(result.articles || []);
 }

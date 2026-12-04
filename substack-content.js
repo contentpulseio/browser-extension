@@ -203,3 +203,55 @@ window.addEventListener('message', (event) => {
   if (result.claimed) return;
   showToast('ContentPulse: Article loaded from the cp link and filling now', true);
 })();
+
+// After "Send to everyone now" Substack stays on the editor URL and opens a
+// share dialog, so the tab never navigates to the /p/<slug> permalink. Read
+// the live URL from Substack's draft API once the post is published and hand
+// it to the background, which saves it for the linked ContentPulse article.
+const PUBLISH_BUTTON_PATTERN = /^(send to everyone now|send now|publish now|publish|send to .+)$/i;
+const PUBLISH_POLL_INTERVAL_MS = 2000;
+const PUBLISH_POLL_TIMEOUT_MS = 3 * 60 * 1000;
+let publishPolling = false;
+
+function substackDraftId() {
+  const match = location.pathname.match(/\/publish\/post\/(\d+)/);
+  return match ? match[1] : '';
+}
+
+async function substackPublishedUrl(draftId) {
+  try {
+    const res = await fetch(`/api/v1/drafts/${draftId}`, { credentials: 'include', headers: { Accept: 'application/json' } });
+    if (!res.ok) return '';
+    const draft = await res.json();
+    const slug = typeof draft?.slug === 'string' ? draft.slug.trim() : '';
+    return draft?.is_published && slug ? `${location.origin}/p/${encodeURIComponent(slug)}` : '';
+  } catch (e) {
+    log('draft lookup failed', e);
+    return '';
+  }
+}
+
+async function pollForPublishedUrl() {
+  const draftId = substackDraftId();
+  if (!draftId || publishPolling) return;
+  publishPolling = true;
+  try {
+    const deadline = Date.now() + PUBLISH_POLL_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, PUBLISH_POLL_INTERVAL_MS));
+      const remoteUrl = await substackPublishedUrl(draftId);
+      if (!remoteUrl) continue;
+      const result = await requestRuntime({ action: 'publishDetected', platform: 'substack', remoteUrl });
+      if (result?.ok) showToast('ContentPulse: publish link saved to your workspace', true);
+      return;
+    }
+  } finally {
+    publishPolling = false;
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const button = event.target?.closest?.('button');
+  const label = (button?.textContent || '').replace(/\s+/g, ' ').trim();
+  if (button && PUBLISH_BUTTON_PATTERN.test(label)) pollForPublishedUrl();
+}, true);
