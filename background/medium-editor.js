@@ -157,6 +157,14 @@ function cpMediumPageFill(titleText, bodyHtml, bodyText, imageMeta) {
       }));
     };
 
+    const pressEnter = (editor) => {
+      ['keydown', 'keypress', 'keyup'].forEach((type) => {
+        editor.dispatchEvent(new KeyboardEvent(type, {
+          key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
+        }));
+      });
+    };
+
     const imagePasteParts = (html, metadata) => {
       const parts = [];
       const figurePattern = /<figure\b[^>]*>[\s\S]*?<\/figure>/gi;
@@ -306,7 +314,10 @@ function cpMediumPageFill(titleText, bodyHtml, bodyText, imageMeta) {
         // placeholder (data-external-src); it does not upload the bytes.
         // Paste text/formatted HTML in order, and paste each image as a real
         // clipboard File so Medium runs its native uploader at that position.
-        const fullHtml = titleText ? `<h3>${titleText}</h3>${bodyHtml}` : bodyHtml;
+        // The title is pasted on its own and followed by Enter: Medium keeps
+        // the caret inside the title block, so any later paste would be
+        // merged into the title text (and the real title lost on re-fills).
+        const fullHtml = bodyHtml;
 
         editorEl.focus();
         const sel = window.getSelection();
@@ -318,6 +329,13 @@ function cpMediumPageFill(titleText, bodyHtml, bodyText, imageMeta) {
         (async () => {
           const parts = imagePasteParts(fullHtml, Array.isArray(imageMeta) ? imageMeta : []);
           let firstInsert = true;
+          if (titleText) {
+            pasteHtml(editorEl, `<h3>${titleText}</h3>`);
+            await new Promise((r) => setTimeout(r, 250));
+            pressEnter(editorEl);
+            await new Promise((r) => setTimeout(r, 250));
+            firstInsert = false;
+          }
           for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
             const part = parts[partIndex];
             if (part.type === 'html') {
