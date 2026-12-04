@@ -210,8 +210,27 @@ function cpMediumPageFill(titleText, bodyHtml, bodyText, imageMeta) {
       transfer.items.add(file);
       const beforeCount = getImageFigures(editor).length;
       const selection = window.getSelection();
+      const caretBlockOf = (sel) => {
+        const node = sel?.rangeCount ? sel.getRangeAt(0).startContainer : null;
+        const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+        return element && editor.contains(element) ? element.closest('.graf, p, h1, h2, h3, h4, li') : null;
+      };
+      // Medium drops an image before the paragraph under the pointer, so a
+      // drop on the just-pasted paragraph would put the image above it and
+      // split the body order. Open an empty paragraph at the caret first.
+      if ((caretBlockOf(selection)?.textContent || '').trim()) {
+        pressEnter(editor);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
       const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-      const rect = range?.getBoundingClientRect?.();
+      // A caret in an empty paragraph (e.g. right after the title) has a
+      // zero-size rect. Drop on the caret's block instead of a fixed point
+      // near the editor top, which would land on the title and push the
+      // title below the image and the rest of the body.
+      const caretBlock = caretBlockOf(selection);
+      try { caretBlock?.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
+      const caretRect = range?.getBoundingClientRect?.();
+      const rect = caretRect?.width || caretRect?.height ? caretRect : caretBlock?.getBoundingClientRect();
       const bounds = editor.getBoundingClientRect();
       const clientX = rect?.width || rect?.height
         ? Math.round(rect.left + rect.width / 2)
@@ -243,6 +262,18 @@ function cpMediumPageFill(titleText, bodyHtml, bodyText, imageMeta) {
         const figures = getImageFigures(editor);
         for (const figure of figures.slice(beforeCount)) {
           if (!imageUploadedToMedium(figure)) figure.remove();
+        }
+      }
+      if (uploaded) {
+        // Medium leaves the selection on the new figure, so the next paste
+        // would go into its caption. Continue in the block after the figure.
+        const next = uploaded.nextElementSibling;
+        if (next) {
+          const after = document.createRange();
+          after.setStart(next, 0);
+          after.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(after);
         }
       }
       return uploaded ? { ok: true } : { ok: false, reason: 'medium-image-upload-incomplete', index };
